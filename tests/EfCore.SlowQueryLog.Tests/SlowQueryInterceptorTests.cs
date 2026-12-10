@@ -453,4 +453,78 @@ public class SlowQueryInterceptorTests
 		Assert.DoesNotContain(fields, f => typeof(System.Collections.IDictionary).IsAssignableFrom(f.FieldType));
 		Assert.Equal(10_000, captured);
 	}
+
+	/// <summary>
+	/// Verifies that exclusions added after the interceptor is in use take effect for subsequent commands.
+	/// </summary>
+	[Fact]
+	public void Exclusion_added_later_takes_effect()
+	{
+		var interceptor = new SlowQueryInterceptor(new SlowQueryLogOptions
+		{
+			Threshold = TimeSpan.FromMilliseconds(100),
+			SuggestIndexes = false,
+		});
+
+		Assert.NotNull(interceptor.Capture(Command("SELECT 42"), TimeSpan.FromMilliseconds(200)));
+
+		interceptor.ExcludeSqlContaining("select 42");
+
+		Assert.Null(interceptor.Capture(Command("SELECT 42"), TimeSpan.FromMilliseconds(200)));
+		Assert.Contains("select 42", interceptor.ExcludedSqlFragments);
+		Assert.Contains("__EFMigrationsHistory", interceptor.ExcludedSqlFragments);
+	}
+
+	/// <summary>
+	/// Verifies that adding exclusions while other threads capture commands neither throws nor loses any fragment.
+	/// </summary>
+	[Fact]
+	public async Task ExcludeSqlContaining_concurrent_with_Capture_is_safe()
+	{
+		var interceptor = new SlowQueryInterceptor(new SlowQueryLogOptions
+		{
+			Threshold = TimeSpan.FromMilliseconds(1),
+			SuggestIndexes = false,
+			RankingCapacity = 10,
+		});
+
+		const int writerCount = 4;
+		const int fragmentsPerWriter = 200;
+		const int readerCount = 4;
+
+		using var start = new ManualResetEventSlim(false);
+		var tasks = new List<Task>();
+
+		for (var w = 0; w < writerCount; w++)
+		{
+			var writer = w;
+			tasks.Add(Task.Run(() =>
+			{
+				start.Wait();
+				for (var i = 0; i < fragmentsPerWriter; i++)
+					interceptor.ExcludeSqlContaining($"never_matches_w{writer}_{i}");
+			}));
+		}
+
+		for (var r = 0; r < readerCount; r++)
+		{
+			var reader = r;
+			tasks.Add(Task.Run(() =>
+			{
+				start.Wait();
+				for (var i = 0; i < 2_000; i++)
+					interceptor.Capture(Command($"SELECT {reader}_{i}"), TimeSpan.FromMilliseconds(10));
+			}));
+		}
+
+		start.Set();
+		await Task.WhenAll(tasks);
+
+		Assert.Equal(1 + writerCount * fragmentsPerWriter, interceptor.ExcludedSqlFragments.Count);
+		for (var w = 0; w < writerCount; w++)
+		{
+			for (var i = 0; i < fragmentsPerWriter; i++)
+				Assert.Contains($"never_matches_w{w}_{i}", interceptor.ExcludedSqlFragments);
+		}
+	}
 }

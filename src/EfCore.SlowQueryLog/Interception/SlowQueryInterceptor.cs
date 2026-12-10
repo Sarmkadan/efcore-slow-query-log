@@ -21,7 +21,9 @@ public sealed class SlowQueryInterceptor : DbCommandInterceptor, IDisposable
     private readonly IndexSuggestionAnalyzer _syncAnalyzer;
     private readonly IndexSuggestionBackgroundAnalyzer? _backgroundAnalyzer;
     private long _slowQueryCounter;
-    private readonly List<string> _excludedSqlFragments = new() { "__EFMigrationsHistory" };
+    // Copy-on-write: writers replace the whole array under _exclusionLock, readers in Capture take a snapshot without locking.
+    private string[] _excludedSqlFragments = { "__EFMigrationsHistory" };
+    private readonly object _exclusionLock = new();
 
     public SlowQueryInterceptor(
         SlowQueryLogOptions options,
@@ -47,7 +49,7 @@ public sealed class SlowQueryInterceptor : DbCommandInterceptor, IDisposable
     public SlowQueryRanking Ranking { get; }
 
     /// <summary>Gets the SQL fragments that are excluded from slow-query capture.</summary>
-    public IReadOnlyList<string> ExcludedSqlFragments => _excludedSqlFragments;
+    public IReadOnlyList<string> ExcludedSqlFragments => Volatile.Read(ref _excludedSqlFragments);
 
     /// <summary>
     /// Excludes commands containing any of the supplied SQL fragments, using a case-insensitive comparison.
@@ -65,10 +67,19 @@ public sealed class SlowQueryInterceptor : DbCommandInterceptor, IDisposable
     {
         ArgumentNullException.ThrowIfNull(fragments);
 
-        foreach (var fragment in fragments)
+        lock (_exclusionLock)
         {
-            if (!string.IsNullOrEmpty(fragment))
-                _excludedSqlFragments.Add(fragment);
+            var current = _excludedSqlFragments;
+            var updated = new List<string>(current.Length + fragments.Length);
+            updated.AddRange(current);
+
+            foreach (var fragment in fragments)
+            {
+                if (!string.IsNullOrEmpty(fragment))
+                    updated.Add(fragment);
+            }
+
+            Volatile.Write(ref _excludedSqlFragments, updated.ToArray());
         }
 
         return this;
@@ -178,8 +189,12 @@ public sealed class SlowQueryInterceptor : DbCommandInterceptor, IDisposable
 
         var commandText = command.CommandText ?? string.Empty;
 
-        if (_excludedSqlFragments.Any(fragment => commandText.Contains(fragment, StringComparison.OrdinalIgnoreCase)))
-            return null;
+        var excludedFragments = Volatile.Read(ref _excludedSqlFragments);
+        foreach (var fragment in excludedFragments)
+        {
+            if (commandText.Contains(fragment, StringComparison.OrdinalIgnoreCase))
+                return null;
+        }
 
         // Determine the effective threshold, taking per‑provider overrides into account.
         var effectiveThreshold = GetEffectiveThreshold(command);
