@@ -20,6 +20,9 @@ internal sealed class IndexSuggestionBackgroundAnalyzer : IDisposable
     private readonly CancellationTokenSource _cts = new();
     private readonly ConcurrentDictionary<string, int> _analysisCounter = new(StringComparer.Ordinal);
     private readonly object _rateLimitLock = new();
+    private readonly TimeSpan _shutdownTimeout = TimeSpan.FromSeconds(1);
+    private Task? _processingTask;
+    private int _disposed;
     private DateTime _lastRefillTime = DateTime.UtcNow;
 
     public IndexSuggestionBackgroundAnalyzer(
@@ -43,7 +46,7 @@ internal sealed class IndexSuggestionBackgroundAnalyzer : IDisposable
         // Start background processing if enabled
         if (_options.AnalyzeOnBackgroundThread)
         {
-            Task.Run(ProcessQueueAsync);
+            _processingTask = Task.Run(ProcessQueueAsync);
         }
     }
 
@@ -134,8 +137,15 @@ internal sealed class IndexSuggestionBackgroundAnalyzer : IDisposable
 
     public void Dispose()
     {
+        if (Interlocked.Exchange(ref _disposed, 1) != 0)
+            return;
+
+        // Completing the writer first makes TryQueue return false from here on.
+        _analysisQueue.Writer.TryComplete();
         _cts.Cancel();
+
+        // Wait briefly so the worker stops using the token before it is disposed.
+        _processingTask?.Wait(_shutdownTimeout);
         _cts.Dispose();
-        _analysisQueue.Writer.Complete();
     }
 }

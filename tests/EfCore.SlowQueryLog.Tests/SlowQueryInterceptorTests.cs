@@ -343,4 +343,47 @@ public class SlowQueryInterceptorTests
 
 		Assert.NotEmpty(interceptor.Ranking.GetAllSuggestions());
 	}
+
+	/// <summary>
+	/// Verifies that disposing the interceptor twice does not throw.
+	/// </summary>
+	[Fact]
+	public void Dispose_called_twice_does_not_throw()
+	{
+		var interceptor = new SlowQueryInterceptor(new SlowQueryLogOptions
+		{
+			AnalyzeOnBackgroundThread = true,
+		});
+
+		interceptor.Dispose();
+		var ex = Record.Exception(() => interceptor.Dispose());
+
+		Assert.Null(ex);
+	}
+
+	/// <summary>
+	/// Verifies that the background analyzer accepts SQL before disposal and rejects it after.
+	/// The analyzer is internal, so it is read through reflection from the interceptor's private field.
+	/// </summary>
+	[Fact]
+	public void TryQueue_after_Dispose_returns_false()
+	{
+		var interceptor = new SlowQueryInterceptor(new SlowQueryLogOptions
+		{
+			AnalyzeOnBackgroundThread = true,
+			MaxAnalysesPerMinute = 0,
+		});
+		var analyzer = typeof(SlowQueryInterceptor)
+			.GetField("_backgroundAnalyzer", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!
+			.GetValue(interceptor)!;
+		var tryQueue = analyzer.GetType().GetMethod("TryQueue")!;
+		object[] args = { "SELECT 1", TimeSpan.FromMilliseconds(1) };
+
+		var queuedBeforeDispose = (bool)tryQueue.Invoke(analyzer, args)!;
+		interceptor.Dispose();
+		var queuedAfterDispose = (bool)tryQueue.Invoke(analyzer, args)!;
+
+		Assert.True(queuedBeforeDispose);
+		Assert.False(queuedAfterDispose);
+	}
 }

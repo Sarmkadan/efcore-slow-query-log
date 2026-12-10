@@ -15,7 +15,7 @@ namespace EfCore.SlowQueryLog.Interception;
 /// An <see cref="IDbCommandInterceptor"/> that measures every executed command and, when it exceeds the configured threshold,
 /// logs the generated SQL together with a ranked summary and naive index suggestions.
 /// </summary>
-public sealed class SlowQueryInterceptor : DbCommandInterceptor
+public sealed class SlowQueryInterceptor : DbCommandInterceptor, IDisposable
 {
     private readonly SlowQueryLogOptions _options;
     private readonly ILogger<SlowQueryInterceptor> _logger;
@@ -154,6 +154,16 @@ public sealed class SlowQueryInterceptor : DbCommandInterceptor
             command,
             eventData.Duration,
             () => base.CommandFailedAsync(command, eventData, cancellationToken));
+    }
+
+    /// <summary>
+    /// Stops background index analysis and waits up to one second for the worker to exit.
+    /// Commands captured afterwards are still ranked, but no longer get background suggestions.
+    /// Safe to call more than once.
+    /// </summary>
+    public void Dispose()
+    {
+        _backgroundAnalyzer?.Dispose();
     }
 
     /// <summary>
