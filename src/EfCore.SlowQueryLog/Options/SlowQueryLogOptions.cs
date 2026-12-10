@@ -91,9 +91,12 @@ public sealed class SlowQueryLogOptions
     public bool RedactParameters { get; set; } = true;
 
     /// <summary>
-    /// Sampling rate for slow queries (0.0 to 1.0). When set to a value less than 1.0,
-    /// only a deterministic sample of slow queries will be recorded based on the fingerprint hash.
-    /// This helps bound overhead when many slow queries occur.
+    /// Fraction of slow queries (0.0 to 1.0) that are captured. Sampling is applied after
+    /// <see cref="Threshold"/> and counts all slow queries globally, in arrival order, not per SQL text:
+    /// the n-th slow query is captured when floor(n × rate) increases, so 0.5 captures every second
+    /// slow query. Identical SQL is therefore not guaranteed to be captured, and a rare statement can be
+    /// skipped while a frequent one is kept. Sampling state is a single counter, so memory does not grow
+    /// with the number of distinct SQL strings. Values outside 0.0 to 1.0 are rejected by validation.
     /// </summary>
     /// <remarks>Default value: 1.0.</remarks>
     public double SamplingRate { get; set; } = 1.0;

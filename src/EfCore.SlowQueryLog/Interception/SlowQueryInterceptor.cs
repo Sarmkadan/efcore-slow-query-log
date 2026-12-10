@@ -1,6 +1,5 @@
 using System;
 using System.Buffers;
-using System.Collections.Concurrent;
 using System.Data.Common;
 using System.Text;
 using EfCore.SlowQueryLog.Analysis;
@@ -21,7 +20,7 @@ public sealed class SlowQueryInterceptor : DbCommandInterceptor, IDisposable
     private readonly ILogger<SlowQueryInterceptor> _logger;
     private readonly IndexSuggestionAnalyzer _syncAnalyzer;
     private readonly IndexSuggestionBackgroundAnalyzer? _backgroundAnalyzer;
-    private readonly ConcurrentDictionary<string, int> _samplingCounters = new(StringComparer.Ordinal);
+    private long _slowQueryCounter;
     private readonly List<string> _excludedSqlFragments = new() { "__EFMigrationsHistory" };
 
     public SlowQueryInterceptor(
@@ -189,7 +188,7 @@ public sealed class SlowQueryInterceptor : DbCommandInterceptor, IDisposable
             return null;
 
         // Apply sampling if configured
-        if (!ShouldSample(command))
+        if (!ShouldSample())
         {
             _logger.LogDebug("Slow query sampling skipped for: {CommandText}", commandText.Substring(0, Math.Min(100, commandText.Length)));
             return null;
@@ -266,8 +265,9 @@ public sealed class SlowQueryInterceptor : DbCommandInterceptor, IDisposable
 
     /// <summary>
     /// Determines whether this slow query should be sampled based on SamplingRate.
+    /// Uses one global counter, so the state is constant regardless of how many distinct SQL strings occur.
     /// </summary>
-    private bool ShouldSample(DbCommand command)
+    private bool ShouldSample()
     {
         // If sampling rate is 1.0, always sample
         if (_options.SamplingRate >= 1.0)
@@ -277,12 +277,11 @@ public sealed class SlowQueryInterceptor : DbCommandInterceptor, IDisposable
         if (_options.SamplingRate <= 0.0)
             return false;
 
-        var sql = command.CommandText ?? string.Empty;
-
-        // Simple deterministic sampling: sample every N queries where N = 1/samplingRate
-        var sampleInterval = (int)Math.Ceiling(1.0 / _options.SamplingRate);
-        var newCount = _samplingCounters.AddOrUpdate(sql, 1, (_, count) => count + 1);
-        return (newCount - 1) % sampleInterval == 0;
+        // The n-th slow query is captured when floor(n * rate) advances past floor((n - 1) * rate).
+        // This captures exactly floor(n * rate) of the first n slow queries, with no drift.
+        var n = Interlocked.Increment(ref _slowQueryCounter);
+        var rate = _options.SamplingRate;
+        return Math.Floor(n * rate) > Math.Floor((n - 1) * rate);
     }
 
     private TimeSpan GetEffectiveThreshold(DbCommand command)

@@ -386,4 +386,71 @@ public class SlowQueryInterceptorTests
 		Assert.True(queuedBeforeDispose);
 		Assert.False(queuedAfterDispose);
 	}
+
+	/// <summary>
+	/// Verifies that SamplingRate captures the expected share of distinct slow statements, not all of them.
+	/// </summary>
+	[Theory]
+	[InlineData(0.5, 500)]
+	[InlineData(0.25, 250)]
+	[InlineData(0.3, 300)]
+	public void Sampling_captures_rate_fraction_of_distinct_slow_queries(double rate, int expected)
+	{
+		var captured = 0;
+		var interceptor = new SlowQueryInterceptor(new SlowQueryLogOptions
+		{
+			Threshold = TimeSpan.FromMilliseconds(1),
+			SamplingRate = rate,
+			OnSlowQuery = _ => captured++,
+		});
+
+		for (var i = 0; i < 1000; i++)
+			interceptor.Capture(Command($"SELECT {i}"), TimeSpan.FromMilliseconds(10));
+
+		Assert.Equal(expected, captured);
+	}
+
+	/// <summary>
+	/// Verifies that sampling does not depend on SQL text, so repeating one statement is sampled at the same rate.
+	/// </summary>
+	[Fact]
+	public void Sampling_identical_sql_uses_same_rate_as_distinct_sql()
+	{
+		var captured = 0;
+		var interceptor = new SlowQueryInterceptor(new SlowQueryLogOptions
+		{
+			Threshold = TimeSpan.FromMilliseconds(1),
+			SamplingRate = 0.5,
+			OnSlowQuery = _ => captured++,
+		});
+
+		for (var i = 0; i < 1000; i++)
+			interceptor.Capture(Command("SELECT 1"), TimeSpan.FromMilliseconds(10));
+
+		Assert.Equal(500, captured);
+	}
+
+	/// <summary>
+	/// Verifies that sampling keeps no per-SQL state: no dictionary field exists on the interceptor,
+	/// and a large number of distinct statements still yields the exact sampled count.
+	/// </summary>
+	[Fact]
+	public void Sampling_keeps_no_per_sql_dictionary()
+	{
+		var captured = 0;
+		var interceptor = new SlowQueryInterceptor(new SlowQueryLogOptions
+		{
+			Threshold = TimeSpan.FromMilliseconds(1),
+			SamplingRate = 0.1,
+			OnSlowQuery = _ => captured++,
+		});
+
+		for (var i = 0; i < 100_000; i++)
+			interceptor.Capture(Command($"SELECT {i}"), TimeSpan.FromMilliseconds(10));
+
+		var fields = typeof(SlowQueryInterceptor).GetFields(
+			System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Public);
+		Assert.DoesNotContain(fields, f => typeof(System.Collections.IDictionary).IsAssignableFrom(f.FieldType));
+		Assert.Equal(10_000, captured);
+	}
 }
