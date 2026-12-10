@@ -262,7 +262,7 @@ public sealed class SlowQueryRanking : ISlowQueryRanking
     {
         lock (_gate)
         {
-            return _suggestionAggregator.AllSuggestions();
+            return _suggestionAggregator.AllSuggestions().ToList();
         }
     }
 

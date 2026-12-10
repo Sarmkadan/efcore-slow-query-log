@@ -2,7 +2,9 @@ using EfCore.SlowQueryLog;
 using EfCore.SlowQueryLog.Reporting;
 using Xunit;
 
+using System.Collections.Concurrent;
 using System.Linq;
+using System.Threading.Tasks;
 
 namespace EfCore.SlowQueryLog.Tests;
 
@@ -605,6 +607,55 @@ public class SlowQueryRankingTests
         ranking.Clear();
 
         Assert.Empty(ranking.GetAllSuggestions());
+    }
+
+    /// <summary>
+    /// Verifies that GetAllSuggestions can be enumerated while other threads keep adding samples with new
+    /// suggestions, so the enumeration never observes the aggregator's dictionary being modified.
+    /// </summary>
+    [Fact]
+    public async Task GetAllSuggestions_can_be_enumerated_while_Add_runs_concurrently()
+    {
+        const int writerCount = 4;
+        const int samplesPerWriter = 500;
+        var ranking = new SlowQueryRanking(maxSamples: writerCount * samplesPerWriter, rankingCapacity: 10);
+        var errors = new ConcurrentQueue<Exception>();
+
+        var writers = Enumerable.Range(0, writerCount).Select(w => Task.Run(() =>
+        {
+            for (var i = 0; i < samplesPerWriter; i++)
+            {
+                // Unique columns per sample so every Add inserts a new suggestion into the aggregator.
+                var suggestion = new IndexSuggestion("Orders", new[] { $"Col_{w}_{i}" }, "test");
+                ranking.Add(new SlowQuerySample
+                {
+                    Sql = $"SELECT * FROM Orders WHERE Col_{w}_{i} = 1",
+                    Duration = TimeSpan.FromMilliseconds(i + 1),
+                    CapturedAt = DateTimeOffset.UtcNow,
+                    Suggestions = new[] { suggestion },
+                });
+            }
+        })).ToArray();
+
+        var readers = Enumerable.Range(0, 4).Select(_ => Task.Run(() =>
+        {
+            while (!writers.All(t => t.IsCompleted))
+            {
+                try
+                {
+                    _ = ranking.GetAllSuggestions().Count();
+                }
+                catch (Exception ex)
+                {
+                    errors.Enqueue(ex);
+                }
+            }
+        })).ToArray();
+
+        await Task.WhenAll(writers.Concat(readers));
+
+        Assert.Empty(errors);
+        Assert.Equal(writerCount * samplesPerWriter, ranking.GetAllSuggestions().Count());
     }
 
     /// <summary>
