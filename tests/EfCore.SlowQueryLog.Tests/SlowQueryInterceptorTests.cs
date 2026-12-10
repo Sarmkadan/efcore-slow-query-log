@@ -321,4 +321,26 @@ public class SlowQueryInterceptorTests
 
 		Assert.Equal(3, interceptor.Ranking.Count);
 	}
+
+	/// <summary>
+	/// Verifies that suggestions produced by background analysis reach the ranking's aggregator.
+	/// </summary>
+	[Fact]
+	public async Task Background_analysis_adds_suggestions_to_ranking()
+	{
+		var interceptor = new SlowQueryInterceptor(new SlowQueryLogOptions
+		{
+			Threshold = TimeSpan.FromMilliseconds(1),
+			AnalyzeOnBackgroundThread = true,
+		});
+
+		var sql = "SELECT [c].[Id], [c].[Email] FROM [Customers] AS [c] WHERE [c].[Email] = @p0";
+		interceptor.Capture(Command(sql), TimeSpan.FromMilliseconds(600));
+
+		var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(5);
+		while (!interceptor.Ranking.GetAllSuggestions().Any() && DateTime.UtcNow < deadline)
+			await Task.Delay(10);
+
+		Assert.NotEmpty(interceptor.Ranking.GetAllSuggestions());
+	}
 }

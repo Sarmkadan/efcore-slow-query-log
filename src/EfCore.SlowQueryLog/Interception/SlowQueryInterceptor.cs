@@ -40,7 +40,7 @@ public sealed class SlowQueryInterceptor : DbCommandInterceptor
         // Create background analyzer only if enabled
         if (_options.AnalyzeOnBackgroundThread)
         {
-            _backgroundAnalyzer = new IndexSuggestionBackgroundAnalyzer(_options, logger);
+            _backgroundAnalyzer = new IndexSuggestionBackgroundAnalyzer(_options, Ranking, logger);
         }
     }
 
@@ -191,10 +191,9 @@ public sealed class SlowQueryInterceptor : DbCommandInterceptor
         {
             if (_options.AnalyzeOnBackgroundThread && _backgroundAnalyzer != null)
             {
-                // Queue for background analysis - suggestions will be empty initially
-                // In a real implementation, we'd need to store the analysis result
-                // For now, we queue the SQL and the background analyzer does the work
-                _backgroundAnalyzer.TryQueue(commandText);
+                // Queue for background analysis - the sample keeps empty suggestions, and the
+                // analyzer adds its result to Ranking's suggestion aggregator when it finishes
+                _backgroundAnalyzer.TryQueue(commandText, duration);
             }
             else
             {

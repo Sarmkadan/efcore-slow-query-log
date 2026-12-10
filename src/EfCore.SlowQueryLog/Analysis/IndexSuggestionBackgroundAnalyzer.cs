@@ -13,13 +13,10 @@ namespace EfCore.SlowQueryLog.Analysis;
 internal sealed class IndexSuggestionBackgroundAnalyzer : IDisposable
 {
     private readonly SlowQueryLogOptions _options;
+    private readonly SlowQueryRanking _ranking;
     private readonly ILogger? _logger;
-    private readonly Channel<string> _analysisQueue;
+    private readonly Channel<(string Sql, TimeSpan Duration)> _analysisQueue;
 
-	/// <summary>
-	/// Dictionary to store analysis results for retrieval by SQL text.
-	/// </summary>
-	private readonly ConcurrentDictionary<string, IReadOnlyList<IndexSuggestion>> _analysisResults = new(StringComparer.Ordinal);
     private readonly CancellationTokenSource _cts = new();
     private readonly ConcurrentDictionary<string, int> _analysisCounter = new(StringComparer.Ordinal);
     private readonly object _rateLimitLock = new();
@@ -27,13 +24,15 @@ internal sealed class IndexSuggestionBackgroundAnalyzer : IDisposable
 
     public IndexSuggestionBackgroundAnalyzer(
         SlowQueryLogOptions options,
+        SlowQueryRanking ranking,
         ILogger? logger = null)
     {
         _options = options ?? throw new ArgumentNullException(nameof(options));
+        _ranking = ranking ?? throw new ArgumentNullException(nameof(ranking));
         _logger = logger;
 
         // Create bounded channel - drops items when full
-        _analysisQueue = Channel.CreateBounded<string>(
+        _analysisQueue = Channel.CreateBounded<(string Sql, TimeSpan Duration)>(
             new BoundedChannelOptions(_options.BackgroundQueueCapacity)
             {
                 FullMode = BoundedChannelFullMode.DropWrite,
@@ -50,8 +49,9 @@ internal sealed class IndexSuggestionBackgroundAnalyzer : IDisposable
 
     /// <summary>
     /// Queues SQL text for background analysis. Returns true if queued, false if dropped.
+    /// Suggestions produced later are added to the ranking's aggregator with the given duration.
     /// </summary>
-    public bool TryQueue(string sql)
+    public bool TryQueue(string sql, TimeSpan duration)
     {
         if (string.IsNullOrWhiteSpace(sql))
             return false;
@@ -64,7 +64,7 @@ internal sealed class IndexSuggestionBackgroundAnalyzer : IDisposable
         }
 
         // Try to write to channel (drops if full)
-        return _analysisQueue.Writer.TryWrite(sql);
+        return _analysisQueue.Writer.TryWrite((sql, duration));
     }
 
     private bool CanAnalyze()
@@ -107,16 +107,13 @@ internal sealed class IndexSuggestionBackgroundAnalyzer : IDisposable
             var analyzer = new IndexSuggestionAnalyzer();
             var reader = _analysisQueue.Reader;
 
-            await foreach (var sql in reader.ReadAllAsync(_cts.Token))
+            await foreach (var (sql, duration) in reader.ReadAllAsync(_cts.Token))
             {
                 try
                 {
-                    // Perform the expensive analysis
+                    // Perform the expensive analysis and feed the result into the ranking's aggregator
                     var suggestions = analyzer.Analyze(sql);
-
-                    // Note: The suggestions are not currently stored anywhere
-                    // In a real implementation, they would be stored in the sample
-                    // For now, we just perform the analysis to measure its cost
+                    _ranking.AddSuggestions(suggestions, duration);
                 }
                 catch (Exception ex)
                 {
@@ -134,25 +131,6 @@ internal sealed class IndexSuggestionBackgroundAnalyzer : IDisposable
         }
     }
 
-
-	/// <summary>
-	/// Retrieves the analysis results for the given token.
-	/// Returns empty list if results are not yet available or if the token is invalid.
-	/// </summary>
-	/// <param name="token">The analysis token returned by TryQueue.</param>
-	/// <returns>The index suggestions, or empty list if not available.</returns>
-	public IReadOnlyList<IndexSuggestion> GetSuggestions(string token)
-	{
-		if (string.IsNullOrEmpty(token))
-			return Array.Empty<IndexSuggestion>();
-		
-		if (_analysisResults.TryGetValue(token, out var suggestions))
-		{
-			return suggestions;
-		}
-		
-		return Array.Empty<IndexSuggestion>();
-	}
 
     public void Dispose()
     {

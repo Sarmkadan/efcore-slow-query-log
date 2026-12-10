@@ -121,6 +121,26 @@ public sealed class SlowQueryRanking : ISlowQueryRanking
         }
     }
 
+    /// <summary>
+    /// Adds index suggestions produced for a query to the suggestion aggregator without recording a sample.
+    /// Used by background analysis, which finishes after the sample itself has been added.
+    /// </summary>
+    /// <param name="suggestions">The suggestions to aggregate. Empty lists are ignored.</param>
+    /// <param name="duration">The duration of the query that produced the suggestions.</param>
+    /// <exception cref="ArgumentNullException"><paramref name="suggestions"/> is null.</exception>
+    internal void AddSuggestions(IReadOnlyList<IndexSuggestion> suggestions, TimeSpan duration)
+    {
+        ArgumentNullException.ThrowIfNull(suggestions);
+
+        if (suggestions.Count == 0)
+            return;
+
+        lock (_gate)
+        {
+            _suggestionAggregator.Add(suggestions, duration);
+        }
+    }
+
     private void UpdateRankedSamples()
     {
         // Create a working copy of all samples for ranking
