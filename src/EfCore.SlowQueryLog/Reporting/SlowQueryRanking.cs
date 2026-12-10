@@ -182,6 +182,10 @@ public sealed class SlowQueryRanking : ISlowQueryRanking
     /// </summary>
     public double AverageDurationMs => GetAverageDuration();
 
+    /// <summary>
+    /// Gets the number of entries in the ranked display, at most the <c>rankingCapacity</c> constructor argument.
+    /// This is not the number of retained samples; use <see cref="TotalSampleCount"/> for that.
+    /// </summary>
     public int Count
     {
         get
@@ -191,12 +195,26 @@ public sealed class SlowQueryRanking : ISlowQueryRanking
         }
     }
 
+    /// <summary>
+    /// Gets the number of samples currently retained for totals, averages and fingerprints.
+    /// Bounded by the <c>maxSamples</c> constructor argument; older samples are evicted first.
+    /// </summary>
+    public int TotalSampleCount
+    {
+        get
+        {
+            lock (_gate)
+                return _allSamples.Count;
+        }
+    }
+
     public void Clear()
     {
         lock (_gate)
         {
             _allSamples.Clear();
             _rankedSamples.Clear();
+            _suggestionAggregator.Clear();
         }
     }
 

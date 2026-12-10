@@ -583,4 +583,49 @@ public class SlowQueryRankingTests
         Assert.DoesNotContain(snapshot, s => s.Sql == "FastQuery");
         Assert.Contains(snapshot, s => s.Sql == "NewerFastQuery");
     }
+
+    /// <summary>
+    /// Verifies that Clear also discards aggregated index suggestions, so none survive from cleared queries.
+    /// </summary>
+    [Fact]
+    public void Clear_removes_aggregated_index_suggestions()
+    {
+        var ranking = new SlowQueryRanking(10);
+        var suggestion = new IndexSuggestion("Orders", new[] { "CustomerId" }, "test");
+        ranking.Add(new SlowQuerySample
+        {
+            Sql = "SELECT * FROM Orders WHERE CustomerId = 1",
+            Duration = TimeSpan.FromMilliseconds(200),
+            CapturedAt = DateTimeOffset.UtcNow,
+            Suggestions = new[] { suggestion },
+        });
+
+        Assert.NotEmpty(ranking.GetAllSuggestions());
+
+        ranking.Clear();
+
+        Assert.Empty(ranking.GetAllSuggestions());
+    }
+
+    /// <summary>
+    /// Verifies that Count reports the bounded ranked entries while TotalSampleCount reports all retained samples,
+    /// and that the average is computed over all retained samples.
+    /// </summary>
+    [Fact]
+    public void Count_is_capped_at_ranking_capacity_while_TotalSampleCount_counts_all_samples()
+    {
+        const int rankingCapacity = 3;
+        const int sampleCount = 10;
+        var ranking = new SlowQueryRanking(int.MaxValue, rankingCapacity);
+
+        for (int i = 0; i < sampleCount; i++)
+        {
+            ranking.Add(Sample(100 + i, $"Query{i}"));
+        }
+
+        Assert.Equal(rankingCapacity, ranking.Count);
+        Assert.Equal(rankingCapacity, ranking.Snapshot().Count);
+        Assert.Equal(sampleCount, ranking.TotalSampleCount);
+        Assert.Equal(104.5, ranking.GetAverageDuration(), 1); // (100+...+109)/10
+    }
 }
