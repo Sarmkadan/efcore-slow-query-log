@@ -1,4 +1,3 @@
-using System.Collections.Concurrent;
 using System.Threading.Channels;
 using EfCore.SlowQueryLog.Options;
 using EfCore.SlowQueryLog.Reporting;
@@ -8,31 +7,37 @@ namespace EfCore.SlowQueryLog.Analysis;
 
 /// <summary>
 /// Background service that analyzes SQL for index suggestions using a bounded queue.
-/// Implements a token-bucket rate limiter to bound the analysis throughput.
+/// Limits analysis to <see cref="SlowQueryLogOptions.MaxAnalysesPerMinute"/> per fixed one-minute window.
 /// </summary>
 internal sealed class IndexSuggestionBackgroundAnalyzer : IDisposable
 {
+    private static readonly TimeSpan RateLimitWindow = TimeSpan.FromMinutes(1);
+
     private readonly SlowQueryLogOptions _options;
     private readonly SlowQueryRanking _ranking;
     private readonly ILogger? _logger;
+    private readonly TimeProvider _timeProvider;
     private readonly Channel<(string Sql, TimeSpan Duration)> _analysisQueue;
 
     private readonly CancellationTokenSource _cts = new();
-    private readonly ConcurrentDictionary<string, int> _analysisCounter = new(StringComparer.Ordinal);
     private readonly object _rateLimitLock = new();
     private readonly TimeSpan _shutdownTimeout = TimeSpan.FromSeconds(1);
     private Task? _processingTask;
     private int _disposed;
-    private DateTime _lastRefillTime = DateTime.UtcNow;
+    private int _analysesInWindow;
+    private DateTimeOffset _windowStart;
 
     public IndexSuggestionBackgroundAnalyzer(
         SlowQueryLogOptions options,
         SlowQueryRanking ranking,
-        ILogger? logger = null)
+        ILogger? logger = null,
+        TimeProvider? timeProvider = null)
     {
         _options = options ?? throw new ArgumentNullException(nameof(options));
         _ranking = ranking ?? throw new ArgumentNullException(nameof(ranking));
         _logger = logger;
+        _timeProvider = timeProvider ?? TimeProvider.System;
+        _windowStart = _timeProvider.GetUtcNow();
 
         // Create bounded channel - drops items when full
         _analysisQueue = Channel.CreateBounded<(string Sql, TimeSpan Duration)>(
@@ -78,28 +83,19 @@ internal sealed class IndexSuggestionBackgroundAnalyzer : IDisposable
 
         lock (_rateLimitLock)
         {
-            var now = DateTime.UtcNow;
-            var elapsed = now - _lastRefillTime;
+            var now = _timeProvider.GetUtcNow();
 
-            // Refill tokens based on elapsed time
-            if (elapsed.TotalMinutes >= 1.0)
+            if (now - _windowStart >= RateLimitWindow)
             {
-                _analysisCounter.Clear();
-                _lastRefillTime = now;
-                return true;
+                _windowStart = now;
+                _analysesInWindow = 0;
             }
 
-            // Check if we have capacity
-            var key = $"{now:yyyy-MM-dd-HH-mm}";
-            var count = _analysisCounter.GetOrAdd(key, _ => 0);
+            if (_analysesInWindow >= _options.MaxAnalysesPerMinute)
+                return false;
 
-            if (count < _options.MaxAnalysesPerMinute)
-            {
-                _analysisCounter[key] = count + 1;
-                return true;
-            }
-
-            return false;
+            _analysesInWindow++;
+            return true;
         }
     }
 
