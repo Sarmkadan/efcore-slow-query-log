@@ -136,6 +136,38 @@ public class SlowQueryFingerprintRankingTests
     }
 
     [Fact]
+    public void Add_repeated_sql_at_max_samples_does_not_evict_tracked_fingerprints()
+    {
+        var ranking = new SlowQueryFingerprintRanking(2, 10);
+
+        ranking.Add(Sample(100, "A"));
+        ranking.Add(Sample(200, "B"));
+        ranking.Add(Sample(300, "A"));
+        ranking.Add(Sample(400, "A"));
+
+        var snap = ranking.Snapshot();
+        Assert.Equal(2, snap.Count);
+        Assert.Equal(3, snap.Single(f => f.Sql == "A").SampleCount);
+        Assert.Equal(1, snap.Single(f => f.Sql == "B").SampleCount);
+    }
+
+    [Fact]
+    public void Clear_followed_by_Add_leaves_only_the_new_fingerprint()
+    {
+        var ranking = new SlowQueryFingerprintRanking(2, 10);
+
+        ranking.Add(Sample(100, "A"));
+        ranking.Add(Sample(200, "B"));
+        ranking.Clear();
+        ranking.Add(Sample(300, "C"));
+
+        var snap = ranking.Snapshot();
+        var fp = Assert.Single(snap);
+        Assert.Equal("C", fp.Sql);
+        Assert.Equal(1, fp.SampleCount);
+    }
+
+    [Fact]
     public void Add_NullSample_ThrowsArgumentNullException()
     {
         var ranking = new SlowQueryFingerprintRanking(10, 10);

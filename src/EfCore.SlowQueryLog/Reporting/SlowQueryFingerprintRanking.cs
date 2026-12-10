@@ -18,6 +18,10 @@ public sealed class SlowQueryFingerprintRanking : ISlowQueryRanking
     /// </summary>
     private readonly List<SlowQueryFingerprint> _allFingerprints = new();
     /// <summary>
+    /// Index of <see cref="_allFingerprints"/> keyed by ordinal SQL text; always holds the same entries.
+    /// </summary>
+    private readonly Dictionary<string, SlowQueryFingerprint> _fingerprintsBySql = new(StringComparer.Ordinal);
+    /// <summary>
     /// Top N fingerprints for ranking display, bounded by <see cref="_capacity"/>.
     /// Always contains the highest ranked fingerprints from <see cref="_allFingerprints"/>.
     /// </summary>
@@ -58,39 +62,26 @@ public sealed class SlowQueryFingerprintRanking : ISlowQueryRanking
 
         lock (_gate)
         {
-            // If we've reached maxSamples, evict the oldest fingerprint using FIFO strategy
-            // This ensures we keep the most recent fingerprints, which are typically more relevant
-            if (_allFingerprints.Count >= _maxSamples)
+            if (_fingerprintsBySql.TryGetValue(sample.Sql, out var existing))
             {
-                _allFingerprints.RemoveAt(0); // Remove oldest (FIFO)
-            }
-
-            // Find existing fingerprint without creating intermediate dictionary
-            SlowQueryFingerprint? existing = null;
-            var existingIndex = -1;
-
-            for (var i = 0; i < _allFingerprints.Count; i++)
-            {
-                if (string.Equals(_allFingerprints[i].Sql, sample.Sql, StringComparison.Ordinal))
-                {
-                    existing = _allFingerprints[i];
-                    existingIndex = i;
-                    break;
-                }
-            }
-
-            if (existing != null)
-            {
-                // Update existing fingerprint with new sample
+                // Update existing fingerprint with new sample; nothing is evicted
                 existing.AddSample(sample);
             }
             else
             {
-                // Add new fingerprint
                 var fingerprint = new SlowQueryFingerprint(sample.Sql, sample.Parameters, sample.Suggestions);
                 fingerprint.AddSample(sample);
+
+                // Only a new fingerprint can exceed maxSamples: evict the oldest one (FIFO)
+                if (_allFingerprints.Count >= _maxSamples)
+                {
+                    var oldest = _allFingerprints[0];
+                    _allFingerprints.RemoveAt(0);
+                    _fingerprintsBySql.Remove(oldest.Sql);
+                }
+
                 _allFingerprints.Add(fingerprint);
-                existing = fingerprint;
+                _fingerprintsBySql.Add(fingerprint.Sql, fingerprint);
             }
 
             // Maintain the ranked items (top N by metric)
@@ -155,7 +146,11 @@ public sealed class SlowQueryFingerprintRanking : ISlowQueryRanking
     public void Clear()
     {
         lock (_gate)
+        {
+            _allFingerprints.Clear();
+            _fingerprintsBySql.Clear();
             _items.Clear();
+        }
     }
 
     public RankingMetric Metric
