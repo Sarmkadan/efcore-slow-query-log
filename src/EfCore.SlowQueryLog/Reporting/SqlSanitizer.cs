@@ -144,25 +144,9 @@ public static class SqlSanitizer
             return parameterValue;
         }
 
-        // Check if parameter name contains sensitive keywords
-        if (parameterName != null)
+        if (IsSensitiveName(parameterName) || IsSensitiveValue(parameterValue))
         {
-            foreach (var keyword in _sensitiveKeywords)
-            {
-                if (parameterName.Contains(keyword, StringComparison.OrdinalIgnoreCase))
-                {
-                    return RedactedPlaceholder;
-                }
-            }
-        }
-
-        // Check if value contains sensitive patterns
-        foreach (var keyword in _sensitiveValueKeywords)
-        {
-            if (parameterValue.Contains(keyword, StringComparison.OrdinalIgnoreCase))
-            {
-                return RedactedPlaceholder;
-            }
+            return RedactedPlaceholder;
         }
 
         // For long values, redact to prevent log explosion
@@ -177,6 +161,11 @@ public static class SqlSanitizer
     /// <summary>
     /// Sanitizes a formatted parameter string for safe output.
     /// </summary>
+    /// <remarks>
+    /// Values may themselves contain the ", " separator, so entry boundaries cannot be recovered reliably from the
+    /// flat string. When an entry is sensitive, its value is replaced and every following fragment is dropped, because
+    /// it may be the tail of the same secret. Entries before it are kept.
+    /// </remarks>
     /// <param name="formattedParameters">The formatted parameter string (e.g., "@param1=value1, @param2=value2").</param>
     /// <returns>The sanitized parameter string.</returns>
     public static string SanitizeParameters(string formattedParameters)
@@ -206,17 +195,65 @@ public static class SqlSanitizer
                 var paramName = part.Substring(0, equalsIndex);
                 var paramValue = equalsIndex < part.Length - 1 ? part.Substring(equalsIndex + 1) : "";
 
-                // Redact the value
-                var redactedValue = RedactParameterValue(paramValue, paramName);
-                sanitizedParts.Add($"{paramName}={redactedValue}");
+                if (IsSensitiveName(paramName) || IsSensitiveValue(paramValue))
+                {
+                    sanitizedParts.Add($"{paramName}={RedactedPlaceholder}");
+                    break;
+                }
+
+                sanitizedParts.Add($"{paramName}={RedactParameterValue(paramValue, paramName)}");
             }
             else
             {
+                // A fragment without '=' is a continuation of a previous value; drop it if it could be sensitive.
+                if (IsSensitiveValue(part))
+                {
+                    sanitizedParts.Add(RedactedPlaceholder);
+                    break;
+                }
+
                 sanitizedParts.Add(part);
             }
         }
 
         return string.Join(ParameterSeparator, sanitizedParts);
+    }
+
+    /// <summary>
+    /// Determines whether a parameter name contains a sensitive keyword.
+    /// </summary>
+    private static bool IsSensitiveName(string? parameterName)
+    {
+        if (parameterName == null)
+        {
+            return false;
+        }
+
+        foreach (var keyword in _sensitiveKeywords)
+        {
+            if (parameterName.Contains(keyword, StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /// <summary>
+    /// Determines whether a parameter value contains a sensitive keyword.
+    /// </summary>
+    private static bool IsSensitiveValue(string parameterValue)
+    {
+        foreach (var keyword in _sensitiveValueKeywords)
+        {
+            if (parameterValue.Contains(keyword, StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /// <summary>

@@ -106,6 +106,28 @@ public class SqlSanitizerTests
     }
 
     [Fact]
+    public void SanitizeParameters_RedactsSensitiveValueContainingSeparator()
+    {
+        var result = SqlSanitizer.SanitizeParameters("@password=abc, x=1");
+
+        Assert.Equal("@password=?", result);
+        Assert.DoesNotContain("abc", result);
+        Assert.DoesNotContain("x=1", result);
+    }
+
+    [Fact]
+    public void SanitizeParameters_DropsFragmentsAfterSensitiveValueContainingSeparator()
+    {
+        Assert.Equal("@id=5, @password=?", SqlSanitizer.SanitizeParameters("@id=5, @password=abc, x=1, @other=9"));
+    }
+
+    [Fact]
+    public void SanitizeParameters_RedactsContinuationFragmentWithSensitiveKeyword()
+    {
+        Assert.Equal("@note=ok, ?", SqlSanitizer.SanitizeParameters("@note=ok, my password, x=1"));
+    }
+
+    [Fact]
     public void SanitizeParameter_FormatsNameAndValue()
     {
         Assert.Equal("@count=42", SqlSanitizer.SanitizeParameter("@count", 42));

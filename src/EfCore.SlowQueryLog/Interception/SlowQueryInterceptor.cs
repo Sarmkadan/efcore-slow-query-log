@@ -1,6 +1,7 @@
 using System;
 using System.Buffers;
 using System.Data.Common;
+using System.Globalization;
 using System.Text;
 using EfCore.SlowQueryLog.Analysis;
 using EfCore.SlowQueryLog.Options;
@@ -368,8 +369,7 @@ public sealed class SlowQueryInterceptor : DbCommandInterceptor, IDisposable
                 }
                 else
                 {
-                    var valueStr = p.Value?.ToString() ?? "NULL";
-                    var part = $"{p.ParameterName}={valueStr}";
+                    var part = $"{p.ParameterName}={FormatValue(p.Value)}";
                     rentedArray[count] = part;
                     totalLength += part.Length;
                 }
@@ -394,6 +394,32 @@ public sealed class SlowQueryInterceptor : DbCommandInterceptor, IDisposable
         finally
         {
             ArrayPool<string>.Shared.Return(rentedArray);
+        }
+    }
+
+    /// <summary>
+    /// Formats a parameter value independently of the current culture: DBNull becomes NULL, dates use ISO-8601,
+    /// numbers use the invariant culture and byte arrays are shown as their length.
+    /// </summary>
+    private static string FormatValue(object? value)
+    {
+        switch (value)
+        {
+            case null:
+            case DBNull:
+                return "NULL";
+            case string s:
+                return s;
+            case byte[] bytes:
+                return $"byte[{bytes.Length}]";
+            case DateTime dateTime:
+                return dateTime.ToString("O", CultureInfo.InvariantCulture);
+            case DateTimeOffset dateTimeOffset:
+                return dateTimeOffset.ToString("O", CultureInfo.InvariantCulture);
+            case IFormattable formattable:
+                return formattable.ToString(null, CultureInfo.InvariantCulture);
+            default:
+                return Convert.ToString(value, CultureInfo.InvariantCulture) ?? string.Empty;
         }
     }
 }

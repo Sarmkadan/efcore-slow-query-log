@@ -1,5 +1,6 @@
 using EfCore.SlowQueryLog;
 using EfCore.SlowQueryLog.Interception;
+using System.Globalization;
 using EfCore.SlowQueryLog.Options;
 using Microsoft.Data.Sqlite;
 using Xunit;
@@ -526,5 +527,86 @@ public class SlowQueryInterceptorTests
 			for (var i = 0; i < fragmentsPerWriter; i++)
 				Assert.Contains($"never_matches_w{w}_{i}", interceptor.ExcludedSqlFragments);
 		}
+	}
+
+	/// <summary>
+	/// Runs an action with the current culture set to de-DE and restores the previous culture afterwards.
+	/// </summary>
+	/// <param name="action">The action to run.</param>
+	private static void UnderGerman(Action action)
+	{
+		var previous = CultureInfo.CurrentCulture;
+		CultureInfo.CurrentCulture = new CultureInfo("de-DE");
+		try
+		{
+			action();
+		}
+		finally
+		{
+			CultureInfo.CurrentCulture = previous;
+		}
+	}
+
+	/// <summary>
+	/// Captures a slow command with unredacted parameter values and returns the formatted parameters.
+	/// </summary>
+	/// <param name="ps">The parameters to add to the command.</param>
+	/// <returns>The formatted parameter string.</returns>
+	private static string CapturedParameters(params (string name, object value)[] ps)
+	{
+		var interceptor = new SlowQueryInterceptor(new SlowQueryLogOptions
+		{
+			Threshold = TimeSpan.FromMilliseconds(1),
+			IncludeParameterValues = true,
+			RedactParameters = false,
+		});
+		var sample = interceptor.Capture(Command("SELECT 1", ps), TimeSpan.FromMilliseconds(50));
+		return sample!.Parameters!;
+	}
+
+	/// <summary>
+	/// Verifies that decimal and DateTime values are formatted with the invariant culture even under de-DE.
+	/// </summary>
+	[Fact]
+	public void Parameters_format_decimal_and_DateTime_invariantly_under_de_DE()
+	{
+		UnderGerman(() =>
+		{
+			var parameters = CapturedParameters(
+				("@amount", 1.5m),
+				("@at", new DateTime(2026, 3, 4, 5, 6, 7, DateTimeKind.Unspecified)));
+
+			Assert.Equal("@amount=1.5, @at=2026-03-04T05:06:07.0000000", parameters);
+		});
+	}
+
+	/// <summary>
+	/// Verifies that DBNull is rendered as NULL and byte arrays are rendered as a length summary.
+	/// </summary>
+	[Fact]
+	public void Parameters_render_DBNull_as_NULL_and_byte_arrays_as_length()
+	{
+		var parameters = CapturedParameters(("@missing", DBNull.Value), ("@blob", new byte[] { 1, 2, 3 }));
+
+		Assert.Equal("@missing=NULL, @blob=byte[3]", parameters);
+	}
+
+	/// <summary>
+	/// Verifies that a sensitive value containing the parameter separator is fully redacted.
+	/// </summary>
+	[Fact]
+	public void RedactParameters_hides_password_value_containing_separator()
+	{
+		var interceptor = new SlowQueryInterceptor(new SlowQueryLogOptions
+		{
+			Threshold = TimeSpan.FromMilliseconds(1),
+			IncludeParameterValues = true,
+			RedactParameters = true,
+		});
+		var sample = interceptor.Capture(Command("SELECT 1", ("@password", "abc, x=1")), TimeSpan.FromMilliseconds(50));
+
+		Assert.NotNull(sample!.Parameters);
+		Assert.DoesNotContain("abc", sample.Parameters);
+		Assert.DoesNotContain("x=1", sample.Parameters);
 	}
 }
