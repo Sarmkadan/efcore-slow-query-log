@@ -111,6 +111,14 @@ public sealed class SlowQueryLogOptions
     public int MaxSamples { get; set; } = 1000;
 
     /// <summary>
+    /// When true, commands that fail (<c>CommandFailed</c> / <c>CommandFailedAsync</c>) are captured as samples
+    /// with <see cref="SlowQuerySample.Failed"/> set, provided they reach <see cref="Threshold"/>. When false they
+    /// are ignored. The interceptor never writes an error log entry for failures; EF Core already logs them.
+    /// </summary>
+    /// <remarks>Default value: true.</remarks>
+    public bool CaptureFailedCommands { get; set; } = true;
+
+    /// <summary>
     /// Maximum number of index suggestions to analyze per minute using a token-bucket algorithm.
     /// When this limit is reached, additional slow queries will not have index suggestions generated
     /// until the bucket refills. Set to 0 for unlimited analysis (not recommended for production).

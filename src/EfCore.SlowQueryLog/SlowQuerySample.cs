@@ -18,6 +18,13 @@ public sealed record SlowQuerySample
     /// <summary>Index suggestions produced from the SQL. Never null; may be empty.</summary>
     public IReadOnlyList<IndexSuggestion> Suggestions { get; init; } = Array.Empty<IndexSuggestion>();
 
+    /// <summary>
+    /// True when the command failed and the sample was captured from <c>CommandFailed</c>. In that case
+    /// <see cref="Duration"/> is the time elapsed before the failure, not a completed execution time.
+    /// </summary>
+    /// <remarks>Default value: false.</remarks>
+    public bool Failed { get; init; }
+
 /// <summary>
 /// Query provenance tags extracted from TagWith comments in the SQL command text.
 /// These tags help identify which LINQ query produced the SQL.

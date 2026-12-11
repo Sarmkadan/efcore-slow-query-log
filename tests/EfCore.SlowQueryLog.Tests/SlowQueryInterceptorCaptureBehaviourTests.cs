@@ -5,6 +5,8 @@ using System.Data;
 using System.Data.Common;
 using EfCore.SlowQueryLog.Interception;
 using EfCore.SlowQueryLog.Options;
+using Microsoft.EntityFrameworkCore.Diagnostics;
+using Microsoft.Extensions.Logging;
 using Xunit;
 
 /// <summary>
@@ -293,5 +295,113 @@ public class SlowQueryInterceptorCaptureBehaviourTests
 
 		Assert.Throws<ArgumentOutOfRangeException>(
 			() => interceptor.Capture(Command("SELECT 1"), TimeSpan.FromMilliseconds(-1)));
+	}
+
+	/// <summary>
+	/// Logger that records the level of every entry so tests can assert on what was written.
+	/// </summary>
+	private sealed class RecordingLogger : ILogger<SlowQueryInterceptor>
+	{
+		public List<LogLevel> Levels { get; } = new();
+
+		public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+		public bool IsEnabled(LogLevel logLevel) => true;
+
+		public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter)
+			=> Levels.Add(logLevel);
+	}
+
+	private static CommandErrorEventData FailureEvent(DbCommand command, TimeSpan duration) => new(
+		null!,
+		null!,
+		null!,
+		command,
+		null,
+		DbCommandMethod.ExecuteReader,
+		Guid.NewGuid(),
+		Guid.NewGuid(),
+		new InvalidOperationException("simulated failure"),
+		false,
+		false,
+		DateTimeOffset.UtcNow,
+		duration,
+		CommandSource.LinqQuery);
+
+	/// <summary>
+	/// A failed command at or above the threshold is captured with <see cref="SlowQuerySample.Failed"/> set,
+	/// while a successful command is captured with it cleared.
+	/// </summary>
+	[Fact]
+	public void CommandFailed_captures_sample_marked_failed_and_successful_capture_is_not()
+	{
+		var interceptor = Interceptor(new SlowQueryLogOptions
+		{
+			Threshold = TimeSpan.FromMilliseconds(10),
+		});
+
+		var failed = Command("SELECT 3");
+		interceptor.CommandFailed(failed, FailureEvent(failed, TimeSpan.FromMilliseconds(500)));
+		interceptor.Capture(Command("SELECT 4"), TimeSpan.FromMilliseconds(500));
+
+		var samples = interceptor.Ranking.Snapshot();
+		Assert.Equal(2, samples.Count);
+		Assert.True(samples.Single(s => s.Sql == "SELECT 3").Failed);
+		Assert.False(samples.Single(s => s.Sql == "SELECT 4").Failed);
+	}
+
+	/// <summary>
+	/// The async failure hook captures the failed command the same way as the synchronous one.
+	/// </summary>
+	[Fact]
+	public async Task CommandFailedAsync_captures_sample_marked_failed()
+	{
+		var interceptor = Interceptor(new SlowQueryLogOptions
+		{
+			Threshold = TimeSpan.FromMilliseconds(10),
+		});
+
+		var command = Command("SELECT 5");
+		await interceptor.CommandFailedAsync(command, FailureEvent(command, TimeSpan.FromMilliseconds(500)));
+
+		var sample = Assert.Single(interceptor.Ranking.Snapshot());
+		Assert.Equal("SELECT 5", sample.Sql);
+		Assert.True(sample.Failed);
+	}
+
+	/// <summary>
+	/// With <see cref="SlowQueryLogOptions.CaptureFailedCommands"/> false, a failed command is not captured.
+	/// </summary>
+	[Fact]
+	public void CommandFailed_captures_nothing_when_CaptureFailedCommands_is_false()
+	{
+		var interceptor = Interceptor(new SlowQueryLogOptions
+		{
+			Threshold = TimeSpan.FromMilliseconds(10),
+			CaptureFailedCommands = false,
+		});
+
+		var command = Command("SELECT 6");
+		interceptor.CommandFailed(command, FailureEvent(command, TimeSpan.FromMilliseconds(500)));
+
+		Assert.Equal(0, interceptor.Ranking.TotalSampleCount);
+	}
+
+	/// <summary>
+	/// The interceptor writes no Error-level entry for a failed command, because EF Core already logs the failure
+	/// and the interceptor's own entry would duplicate it and echo SQL text.
+	/// </summary>
+	[Fact]
+	public void CommandFailed_writes_no_error_log_entry()
+	{
+		var logger = new RecordingLogger();
+		var interceptor = new SlowQueryInterceptor(
+			new SlowQueryLogOptions { Threshold = TimeSpan.FromMilliseconds(10) },
+			logger);
+
+		var command = Command("SELECT 7");
+		interceptor.CommandFailed(command, FailureEvent(command, TimeSpan.FromMilliseconds(500)));
+
+		Assert.DoesNotContain(LogLevel.Error, logger.Levels);
+		Assert.Equal(1, interceptor.Ranking.TotalSampleCount);
 	}
 }

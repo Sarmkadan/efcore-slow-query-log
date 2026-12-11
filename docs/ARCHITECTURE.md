@@ -90,9 +90,10 @@ stopwatch and adds no overhead to the pre-execution path.
 
 ## Known limitations
 
-- **Failed commands are invisible.** Only `*Executed` hooks are overridden;
-  `CommandFailed`/`CommandFailedAsync` are not, so queries that error out
-  (including timeouts) are never ranked or logged by this library.
+- **Failed commands are ranked on the failure path only.** `CommandFailed`/`CommandFailedAsync`
+  capture a sample with `Failed = true` when `CaptureFailedCommands` is enabled (default). Its
+  `Duration` is the time before the error, not a completed execution. The interceptor writes no
+  error log entry for failures; EF Core logs them.
 - Index suggestions are heuristic string work; composite column order follows
   discovery order, not selectivity. Verify with `EXPLAIN`.
 - No de-duplication across query shapes: a parameterised statement and a

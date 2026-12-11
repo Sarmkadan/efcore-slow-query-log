@@ -151,20 +151,16 @@ public sealed class SlowQueryInterceptor : DbCommandInterceptor, IDisposable
 
     public override void CommandFailed(DbCommand command, CommandErrorEventData eventData)
     {
-        _logger.LogError(eventData.Exception, "Failed to {CommandText}", command.CommandText.Substring(0, Math.Min(100, command.CommandText.Length)));
-        CaptureAndProceed(
-            command,
-            eventData.Duration,
-            () => base.CommandFailed(command, eventData));
+        if (_options.CaptureFailedCommands)
+            CaptureSample(command, eventData.Duration, failed: true);
+        base.CommandFailed(command, eventData);
     }
 
     public override async Task CommandFailedAsync(DbCommand command, CommandErrorEventData eventData, CancellationToken cancellationToken = default)
     {
-        _logger.LogError(eventData.Exception, "Failed to {CommandText}", command.CommandText.Substring(0, Math.Min(100, command.CommandText.Length)));
-        await CaptureAndProceedAsync(
-            command,
-            eventData.Duration,
-            () => base.CommandFailedAsync(command, eventData, cancellationToken));
+        if (_options.CaptureFailedCommands)
+            CaptureSample(command, eventData.Duration, failed: true);
+        await base.CommandFailedAsync(command, eventData, cancellationToken);
     }
 
     /// <summary>
@@ -183,7 +179,9 @@ public sealed class SlowQueryInterceptor : DbCommandInterceptor, IDisposable
     /// </summary>
     /// <exception cref="ArgumentNullException"><paramref name="command"/> is <see langword="null"/>.</exception>
     /// <exception cref="ArgumentOutOfRangeException"><paramref name="duration"/> is negative.</exception>
-    public SlowQuerySample? Capture(DbCommand command, TimeSpan duration)
+    public SlowQuerySample? Capture(DbCommand command, TimeSpan duration) => CaptureSample(command, duration, failed: false);
+
+    private SlowQuerySample? CaptureSample(DbCommand command, TimeSpan duration, bool failed)
     {
         ArgumentNullException.ThrowIfNull(command);
         ArgumentOutOfRangeException.ThrowIfLessThan(duration, TimeSpan.Zero);
@@ -235,6 +233,7 @@ public sealed class SlowQueryInterceptor : DbCommandInterceptor, IDisposable
             CapturedAt = DateTimeOffset.UtcNow,
             Parameters = _options.IncludeParameterValues ? FormatParameters(command, _options.RedactParameters) : null,
             Suggestions = suggestions,
+            Failed = failed,
         };
 
         Ranking.Add(sample);
@@ -270,13 +269,6 @@ public sealed class SlowQueryInterceptor : DbCommandInterceptor, IDisposable
     {
         Capture(command, duration);
         baseCall();
-    }
-
-    // Shared helper for async Task paths
-    private async Task CaptureAndProceedAsync(DbCommand command, TimeSpan duration, Func<Task> baseCall)
-    {
-        Capture(command, duration);
-        await baseCall();
     }
 
     /// <summary>
