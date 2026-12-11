@@ -1,6 +1,7 @@
 using EfCore.SlowQueryLog.Interception;
 using EfCore.SlowQueryLog.Options;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 
 namespace EfCore.SlowQueryLog;
@@ -57,5 +58,25 @@ public static class SlowQueryLogExtensions
         ArgumentNullException.ThrowIfNull(optionsBuilder);
         ArgumentNullException.ThrowIfNull(interceptor);
         return optionsBuilder.AddInterceptors(interceptor);
+    }
+
+    /// <summary>
+    /// Adds the <see cref="Interception.SlowQueryInterceptor"/> registered in <paramref name="serviceProvider"/>,
+    /// so the context shares the singleton interceptor and its <see cref="Reporting.SlowQueryRanking"/>.
+    /// Register it with <c>AddEfCoreSlowQueryLog</c> first.
+    /// </summary>
+    /// <param name="optionsBuilder">The options builder.</param>
+    /// <param name="serviceProvider">The service provider that resolves the interceptor.</param>
+    /// <returns>The configured options builder.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="optionsBuilder"/> or <paramref name="serviceProvider"/> is <see langword="null"/>.</exception>
+    /// <exception cref="InvalidOperationException">No <see cref="Interception.SlowQueryInterceptor"/> is registered in <paramref name="serviceProvider"/>.</exception>
+    /// <exception cref="Microsoft.Extensions.Options.OptionsValidationException">The registered <see cref="SlowQueryLogOptions"/> are invalid.</exception>
+    public static DbContextOptionsBuilder UseSlowQueryLog(
+        this DbContextOptionsBuilder optionsBuilder,
+        IServiceProvider serviceProvider)
+    {
+        ArgumentNullException.ThrowIfNull(optionsBuilder);
+        ArgumentNullException.ThrowIfNull(serviceProvider);
+        return optionsBuilder.AddInterceptors(serviceProvider.GetRequiredService<SlowQueryInterceptor>());
     }
 }
