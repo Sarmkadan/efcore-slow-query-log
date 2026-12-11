@@ -62,6 +62,44 @@ public class SqlSanitizerTests
     }
 
     [Theory]
+    [InlineData(1, "a")]
+    [InlineData(2, "ab")]
+    [InlineData(3, "abc")]
+    public void SanitizeSql_WithMaxLengthAtMostEllipsisLength_TruncatesWithoutEllipsis(int maxLength, string expected)
+    {
+        Assert.Equal(expected, SqlSanitizer.SanitizeSql("abcdefghij", maxLength));
+    }
+
+    [Fact]
+    public void SanitizeSql_WithMaxLengthEqualToLength_DoesNotTruncate()
+    {
+        Assert.Equal("abcdefgh", SqlSanitizer.SanitizeSql("abcdefgh", 8));
+    }
+
+    [Fact]
+    public void SanitizeSql_TruncatesRawTextBeforeEscaping_SoEscapedOutputCanExceedMaxLength()
+    {
+        // maxLength counts raw characters: "a.b" (3 raw) + "..." = 6; the escaping backslash is added afterwards.
+        Assert.Equal("a\\.b...", SqlSanitizer.SanitizeSql("a.b.c.d.e", 6));
+    }
+
+    [Fact]
+    public void EscapeMarkdown_EscapesPipeSoSqlCannotSplitTableCell()
+    {
+        Assert.Equal("SELECT a \\| b", SqlSanitizer.EscapeMarkdown("SELECT a | b"));
+    }
+
+    [Fact(Skip = "Bug: EscapeMarkdown does not escape or replace '\\n' or '\\r'. A multi-line SQL text therefore " +
+                 "breaks the GFM table row that SlowQueryMarkdownReportGenerator writes it into. Output should contain no raw line breaks.")]
+    public void EscapeMarkdown_LeavesNoRawLineBreaksForTableCell()
+    {
+        var result = SqlSanitizer.EscapeMarkdown("SELECT 1\nFROM t\r\nWHERE a = 1");
+
+        Assert.DoesNotContain('\n', result);
+        Assert.DoesNotContain('\r', result);
+    }
+
+    [Theory]
     [InlineData(null)]
     [InlineData("")]
     [InlineData("NULL")]
@@ -84,6 +122,22 @@ public class SqlSanitizerTests
     }
 
     [Fact]
+    public void RedactParameterValue_RedactsValueContainingBearerCredential()
+    {
+        Assert.Equal("?", SqlSanitizer.RedactParameterValue("Bearer abc"));
+    }
+
+    [Theory]
+    [InlineData("@userId")]
+    [InlineData("@keyword")]
+    public void RedactParameterValue_NameMatchIsSubstring_OverRedactsUserIdAndKeyword(string parameterName)
+    {
+        // Name matching is a case-insensitive substring check, so "user" in "@userId" and "key" in "@keyword" redact
+        // harmless values too. This is deliberate over-redaction, documented here so a change to it is visible.
+        Assert.Equal("?", SqlSanitizer.RedactParameterValue("42", parameterName));
+    }
+
+    [Fact]
     public void RedactParameterValue_TruncatesLongValues()
     {
         var value = new string('x', 1001);
@@ -91,6 +145,14 @@ public class SqlSanitizerTests
         var result = SqlSanitizer.RedactParameterValue(value);
 
         Assert.Equal(new string('x', 500) + "... [truncated]", result);
+    }
+
+    [Fact]
+    public void RedactParameterValue_DoesNotTruncateValueOfExactlyMaxLength()
+    {
+        var value = new string('x', 1000);
+
+        Assert.Equal(value, SqlSanitizer.RedactParameterValue(value));
     }
 
     [Fact]
@@ -143,5 +205,12 @@ public class SqlSanitizerTests
     public void SanitizeParameter_RendersNullValueAsNullLiteral()
     {
         Assert.Equal("@value=NULL", SqlSanitizer.SanitizeParameter("@value", null));
+    }
+
+    [Fact]
+    public void SanitizeParameter_WithSensitiveNameAndNullValue_KeepsNullLiteral()
+    {
+        // "NULL" is a pass-through value, so a null secret is not replaced with the redaction placeholder.
+        Assert.Equal("@password=NULL", SqlSanitizer.SanitizeParameter("@password", null));
     }
 }
